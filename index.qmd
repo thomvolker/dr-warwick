@@ -1,0 +1,266 @@
+---
+title: "`densityratio`"
+subtitle: "An `R`-package for distribution comparison  "
+author: 
+  - name: Thom Benjamin Volker
+    affiliation: Utrecht University \& Statistics Netherlands
+    email: t.b.volker@uu.nl
+    url: https://thomvolker.github.io
+format:
+  revealjs:
+    theme: theme.scss
+    logo: universiteit-utrecht-logo.png
+    incremental: false
+    slide-number: true
+---
+
+## Density ratio estimation
+
+Many statistical learning problems can be solved through a density ratio:
+
+$$
+r(x) = \frac{p_\text{nu}(x)}{p_\text{de}(x)}
+$$
+
+- Reweighing: covariate shift / sample selection bias
+
+- Anomaly detection
+
+- Two-sample testing
+
+- Classification
+
+#
+```{r}
+#| label: dr-example
+#| echo: false
+#| cache: true
+
+set.seed(1)
+library(ggplot2)
+library(patchwork)
+
+dbinorm <- function(x, p, dif) {
+  p * dnorm(x, 0, 1) + (1 - p) * dnorm(x, dif, 1)
+}
+
+dratio <- function(x, p, dif, mu, sd) {
+  dbinorm(x, p, dif) / dnorm(x, mu, sd)
+}
+
+fit <- densityratio::ulsif(
+  df_numerator = densityratio::numerator_data$x5,
+  df_denominator = densityratio::denominator_data$x5,
+  centers = c(densityratio::numerator_data$x5, densityratio::denominator_data$x5)[sample(2000, 500)],
+  parallel = TRUE,
+  nthreads = 18
+)
+
+ggplot() +
+  stat_function(aes(col = factor(1, labels = "italic(P[n](x))")),
+    fun = dbinorm, args = list(p = 0.4, dif = 3),
+    linewidth = 1
+  ) +
+  stat_function(aes(col = factor(2, labels = "italic(P[d](x))")),
+    fun = dnorm, args = list(mean = 3, sd = 2),
+    linewidth = 1
+  ) +
+  xlim(-5, 8.6) +
+  scale_color_manual(
+    name = NULL,
+    values = c("#93effa", "#034e57"),
+    labels = scales::parse_format()
+  ) +
+  theme_classic() +
+  hexSticker::theme_transparent() +
+  theme(
+    legend.position = "inside",
+    legend.position.inside = c(0.9, 0.9),
+    panel.background = element_rect(fill = "#fffbf2"),
+    plot.background = element_rect(fill = "#fffbf2")
+  ) +
+  xlab(expression(italic(x))) +
+  ylab(NULL) +
+  ggplot() +
+  stat_function(aes(col = "italic(r(x))"),
+    fun = dratio, args = list(p = 0.4, dif = 3, mu = 3, sd = 2),
+    size = 1
+  ) +
+  geom_line(
+    aes(
+      x = seq(-5, 8.6, length.out = 100),
+      y = predict(fit, seq(-5, 8.6, length.out = 100)),
+      col = "italic(hat(r)(x))"
+    ),
+    size = 1
+  ) +
+  xlim(-5, 8.6) +
+  theme_classic() +
+  hexSticker::theme_transparent() +
+  scale_color_manual(
+    name = NULL,
+    values = c("pink", "#de0277"),
+    labels = scales::parse_format()
+  ) +
+  theme(
+    legend.position = "inside",
+    legend.position.inside = c(0.9, 0.9),
+    panel.background = element_rect(fill = "#fffbf2"),
+    plot.background = element_rect(fill = "#fffbf2")
+  ) +
+  xlab(expression(italic(x))) +
+  ylab(NULL) &
+  theme(
+    panel.background = element_rect(fill = "#fffbf2"),
+    plot.background = element_rect(fill = "#fffbf2")
+  )
+```
+
+## Estimating the density ratio {.smaller}
+
+Divergence minimization ([Sugiyama et al. (2012)](https://doi.org/10.1007/s10463-011-0343-8))
+
+$$
+BR_f(r||\hat r) = \int \Big(
+    f(r(x)) - f(\hat r(x)) - f'(\hat r(x))(r(x) - \hat r(x))
+\Big) p_\text{de}(x) \text d x
+$$
+
+where $f(t)$ is differentiable, strictly convex with derivative $f'(t)$
+
+- UKL: $f(t) = t \log t - t$; least-squares: $f(t) = (t-1)^2/2$.
+
+And $\hat r(x)$ a model for the density ratio, typically linear and kernel-based; $\hat r(x) = \psi(x) \theta$.
+
+Optionally, a regularization term for $\theta$ can be added.
+
+## The `densityratio` R-package
+
+Implements a suite of methods for density ratio estimation, with:
+
+- A unified interface
+- Automatic model selection through cross-validation (in parallel)
+- Estimation in `C++`
+- Helper functions for two-sample testing and visualization
+
+## Example: Covariate shift
+
+```{r}
+#| label: preliminaries
+#| echo: false
+
+library(densityratio)
+
+idx <- insurance$region %in% c("southwest", "southeast")
+data <- subset(insurance, select = -region)
+
+south <- subset(data, subset = idx)
+south_x <- subset(south, select = -charges)
+north <- subset(data, subset = !idx)
+north_x <- subset(north, select = -charges)
+```
+
+Insurance data from U.S.
+
+- Variables: age, sex, bmi, number of children, smoker, charges
+- Training data: data from the south
+- Deployment data: data from the north
+
+__Goal__: Predict insurance charges in northern region from model trained on southern region
+
+- Reweight loss by importance weights $r(x) = \frac{p_\text{north}(x)}{p_\text{south}(x)}$
+
+## Density ratio estimation for distribution shift
+
+```{r}
+#| label: dr-estimation
+#| echo: true
+
+
+dr <- ulsif(
+    df_numerator = north_x, 
+    df_denominator = south_x, 
+    nsigma = 20, 
+    nlambda = 20,
+    parallel = TRUE,
+    nthreads = 12
+)
+```
+
+## Model output {.smaller}
+
+```{r}
+#| label: dr-summary
+#| echo: true
+#| cache: true
+
+summary(dr, test = TRUE, parallel = TRUE)
+```
+
+## Inspecting the density ratio
+
+```{r}
+#| label: dr-plot
+#| echo: true
+#| layout: "[1, 1]"
+#| results: false
+#| fig-height: 10
+
+plot(dr)
+plot_univariate(dr, "bmi")
+```
+
+## Prediction with importance weights
+
+
+```{r}
+#| label: get-weights
+#| echo: true
+
+weights <- predict(dr, newdata = south_x)
+
+fit_cs <- lm(
+  charges ~ ., south, weights = c(weights)
+)
+
+fit <- lm(
+  charges ~ ., south
+)
+```
+
+
+:::{.fragment}
+```{r}
+mse_unw_south <- mean((south$charges - predict(fit, newdata = south))^2)
+mse_w_south <- mean((south$charges - predict(fit_cs, newdata = south))^2)
+
+mse_unw_north <- mean((north$charges - predict(fit, newdata = north))^2)
+mse_w_north <- mean((north$charges - predict(fit_cs, newdata = north))^2)
+
+tibble::tibble(
+    " " = c("RMSE Unweighted", "RMSE Weighted"),
+    "South (train)" = c(
+        sqrt(mse_unw_south), sqrt(mse_w_south)
+    ),
+    "North (test)" = c(
+        sqrt(mse_unw_north), sqrt(mse_w_north)
+    )
+) |> knitr::kable(digits = 0)
+```
+
+:::
+
+
+# Questions / comments?
+
+Feel free to reach out: [t.b.volker@uu.nl](mailto:t.b.volker@uu.nl)
+
+Slides: [https://github.com/thomvolker/dr-warwick/](https://github.com/thomvolker/dr-warwick/)
+
+## Future work
+
+- Port to python
+
+- Add additional kernels (Matérn, categorical data)
+
+- Robust density ratio estimation
